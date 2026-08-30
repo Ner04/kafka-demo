@@ -1,0 +1,71 @@
+# ---------------------------------------------------------------------------
+#  Deliberately thin.
+#
+#  Spring Boot can configure the whole Kafka client from YAML, but then you
+#  never see the property names Kafka actually uses. Since the point of this
+#  project is to LEARN Kafka, the producer and consumer settings live in Java
+#  instead, written against the raw client constants:
+#
+#     config/KafkaProducerConfig.java   -> ProducerConfig.ACKS_CONFIG, ...
+#     config/KafkaConsumerConfig.java   -> ConsumerConfig.GROUP_ID_CONFIG, ...
+#
+#  Those classes define their own ProducerFactory / ConsumerFactory beans,
+#  which means Boot's auto-configuration deliberately backs off. That is why
+#  you will NOT find spring.kafka.producer.* / spring.kafka.consumer.* here.
+# ---------------------------------------------------------------------------
+
+server:
+  port: 8080
+
+spring:
+  application:
+    name: kafka-demo
+
+  kafka:
+    # The BOOTSTRAP list is not "the cluster". It is a phone book: the client
+    # contacts any one of these, asks for cluster metadata, and from then on
+    # talks directly to whichever broker leads the partition it cares about.
+    # Listing all three only helps if one is down at startup.
+    bootstrap-servers: localhost:9092,localhost:9094,localhost:9096
+
+    admin:
+      # Don't kill the app if the cluster is still booting — retry instead.
+      fail-fast: false
+
+    streams:
+      application-id: kafka-demo-streams
+      replication-factor: 3
+      properties:
+        commit.interval.ms: 1000
+        num.stream.threads: 2
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+demo:
+  # Kafka Streams starts its own consumer group and creates changelog topics,
+  # so it is OFF by default. Turn it on for Lab 09:
+  #   ./run.sh --streams        (or -Ddemo.streams.enabled=true)
+  streams:
+    enabled: false
+  # Topic names are compile-time constants in config/Topics.java, because Java
+  # annotations (@KafkaListener) can only take constants, not properties.
+
+logging:
+  level:
+    root: INFO
+    com.learning.kafkademo: DEBUG
+    org.apache.kafka.clients.NetworkClient: WARN
+    org.apache.kafka.clients.admin.AdminClientConfig: WARN
+    org.apache.kafka.clients.producer.ProducerConfig: WARN
+    org.apache.kafka.clients.consumer.ConsumerConfig: WARN
+    # Uncomment to watch the group protocol itself: joins, rebalances, assignments.
+    # org.apache.kafka.clients.consumer.internals.ConsumerCoordinator: DEBUG
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level %-30.30logger{0} %msg%n"

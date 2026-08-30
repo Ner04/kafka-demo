@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kafka Demo — live cluster</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --panel-2: #f0f2f5;
+    --ink: #16181d;
+    --muted: #6b7280;
+    --line: #e2e5ea;
+    --accent: #2f6feb;
+    --good: #1a7f47;
+    --warn: #b45309;
+    --bad: #c02a34;
+    --leader: #2f6feb;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1116;
+      --panel: #161b22;
+      --panel-2: #1c2430;
+      --ink: #e6edf3;
+      --muted: #8b949e;
+      --line: #2a323d;
+      --accent: #58a6ff;
+      --good: #3fb950;
+      --warn: #d29922;
+      --bad: #f85149;
+      --leader: #58a6ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    padding: 18px 24px; border-bottom: 1px solid var(--line);
+    background: var(--panel); position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  header h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  header .sub { color: var(--muted); font-size: 12.5px; }
+  .status { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--good); }
+  .dot.bad { background: var(--bad); }
+  main { padding: 20px 24px 60px; max-width: 1500px; margin: 0 auto; display: grid; gap: 20px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  }
+  .panel > h2 {
+    margin: 0; padding: 12px 16px; font-size: 13px; font-weight: 650; letter-spacing: 0.02em;
+    text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line);
+    background: var(--panel-2);
+  }
+  .panel > .body { padding: 14px 16px; overflow-x: auto; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.03em; }
+  tr:last-child td { border-bottom: none; }
+  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  .pill {
+    display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+    font-weight: 600; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+  }
+  .pill.leader { background: color-mix(in srgb, var(--leader) 16%, transparent); color: var(--leader); border-color: transparent; }
+  .pill.good { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); border-color: transparent; }
+  .pill.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); border-color: transparent; }
+  .pill.bad  { background: color-mix(in srgb, var(--bad) 16%, transparent);  color: var(--bad);  border-color: transparent; }
+  button {
+    font: inherit; font-size: 12.5px; padding: 5px 11px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { opacity: .9; color: #fff; }
+  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  .actions { display: flex; flex-wrap: wrap; gap: 7px; }
+  .actions .label { width: 100%; color: var(--muted); font-size: 11.5px; text-transform: uppercase;
+    letter-spacing: .03em; margin-top: 6px; }
+  .brokers { display: flex; gap: 12px; flex-wrap: wrap; }
+  .broker {
+    border: 1px solid var(--line); border-radius: 9px; padding: 11px 14px; min-width: 190px;
+    background: var(--panel-2);
+  }
+  .broker .id { font-weight: 650; font-size: 15px; }
+  .broker .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .broker.down { opacity: .45; border-style: dashed; }
+  .bar { height: 5px; background: var(--line); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  #feed { font-family: var(--mono); font-size: 12px; max-height: 340px; overflow-y: auto; }
+  #feed .row { padding: 3px 0; border-bottom: 1px solid var(--line); display: flex; gap: 9px; }
+  #feed .t { color: var(--muted); flex: none; }
+  #feed .k { flex: none; width: 78px; font-weight: 600; }
+  #feed .k.PRODUCED { color: var(--accent); }
+  #feed .k.CONSUMED { color: var(--good); }
+  #feed .k.ERROR { color: var(--bad); }
+  #feed .k.REBALANCE { color: var(--warn); }
+  #feed .k.INFO { color: var(--muted); }
+  #feed .m { white-space: pre-wrap; word-break: break-word; }
+  .err { color: var(--bad); padding: 8px 0; }
+  .hint { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+  .lagbar { display: inline-block; height: 8px; border-radius: 4px; background: var(--warn); vertical-align: middle; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>Kafka Demo — live cluster</h1>
+    <div class="sub">brokers · partitions · leaders · ISR · consumer groups · lag</div>
+  </div>
+  <div class="status">
+    <span class="dot" id="conn-dot"></span><span id="conn-text">connecting…</span>
+    <button id="refresh">refresh now</button>
+  </div>
+</header>
+
+<main>
+
+  <section class="panel">
+    <h2>Cluster</h2>
+    <div class="body">
+      <p class="hint">Each box is one broker process. The <b>controller</b> owns cluster metadata and runs
+        leader elections; it is not in the data path. <b>leads</b> is how many partitions this broker
+        serves reads and writes for — that is where the actual work happens. Kill a broker
+        (<code>docker stop kafka-broker2</code>) and watch leadership move within seconds.</p>
+      <div class="brokers" id="brokers"></div>
+      <div id="cluster-err"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Topics, partitions, leaders and ISR</h2>
+    <div class="body">
+      <p class="hint">A topic is a name; the partitions are the real thing. <b>ISR</b> smaller than
+        <b>replicas</b> means under-replicated: you have lost redundancy, not yet availability.
+        <b>records</b> is <code>endOffset − beginningOffset</code>, so compaction and retention make it
+        approximate — offsets are positions in a log, not a count of what is still there.</p>
+      <div id="topics"></div>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>Consumer groups &amp; lag</h2>
+      <div class="body">
+        <p class="hint">Lag = latest offset − this group's committed offset, per partition. Each group
+          has its own independent offsets, which is why two groups reading one topic never affect
+          each other.</p>
+        <div id="groups"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Consumers (start / stop to trigger rebalances)</h2>
+      <div class="body">
+        <p class="hint"><b>stop</b> leaves the group and causes a rebalance. <b>pause</b> keeps
+          membership and heartbeats but stops fetching — no rebalance. Watch the assignment column
+          change as you click.</p>
+        <div id="consumers"></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Produce</h2>
+    <div class="body">
+      <div class="actions" id="produce-actions"></div>
+      <div id="produce-result" class="mono" style="margin-top:12px;color:var(--muted)"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Live feed</h2>
+    <div class="body">
+      <div class="actions" style="margin-bottom:10px">
+        <button id="clear-feed">clear</button>
+      </div>
+      <div id="feed"></div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+
+// ---------------------------------------------------------------- overview polling
+
+let lastGood = 0;
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/overview");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    renderCluster(data.cluster);
+    renderTopics(data.topics);
+    renderGroups(data.groups);
+    $("#cluster-err").textContent = "";
+    lastGood = Date.now();
+    setConn(true, "cluster reachable");
+  } catch (e) {
+    setConn(false, "cannot reach the cluster");
+    $("#cluster-err").innerHTML =
+      '<div class="err">Cannot reach Kafka. Start it with '
+      + '<code>docker compose -f infra/docker-compose.yml up -d</code> and wait for all three brokers '
+      + 'to become healthy.</div>';
+  }
+  refreshConsumers();
+}
+
+function setConn(ok, text) {
+  const dot = $("#conn-dot");
+  dot.className = "dot " + (ok ? "ok" : "bad");
+  $("#conn-text").textContent = text;
+}
+
+// ---------------------------------------------------------------- cluster
+
+function renderCluster(cluster) {
+  const host = $("#brokers");
+  host.innerHTML = "";
+  if (!cluster || !cluster.brokers) return;
+  const maxLeads = Math.max(1, ...cluster.brokers.map(b => b.leaderForPartitions));
+  for (const b of cluster.brokers) {
+    const box = el("div", "broker");
+    const head = el("div", "id");
+    head.append("broker " + b.id + " ");
+    if (b.controller) head.append(pill("controller", "leader"));
+    box.append(head);
+    box.append(el("div", "meta", b.host + ":" + b.port));
+    box.append(el("div", "meta", "leads " + b.leaderForPartitions
+      + " · replicates " + b.replicaForPartitions));
+    const bar = el("div", "bar");
+    const fill = el("i");
+    fill.style.width = Math.round(100 * b.leaderForPartitions / maxLeads) + "%";
+    bar.append(fill);
+    box.append(bar);
+    host.append(box);
+  }
+  const meta = el("div", "broker");
+  meta.append(el("div", "id", cluster.brokerCount + " brokers"));
+  meta.append(el("div", "meta", "cluster id " + cluster.clusterId));
+  meta.append(el("div", "meta", "controller: broker "
+    + (cluster.controllerId === null ? "?" : cluster.controllerId)));
+  host.append(meta);
+}
+
+function pill(text, kind) {
+  const p = el("span", "pill" + (kind ? " " + kind : ""), text);
+  return p;
+}
+
+// ---------------------------------------------------------------- topics
+
+function renderTopics(topics) {
+  const host = $("#topics");
+  host.innerHTML = "";
+  if (!topics) return;
+  for (const t of topics) {
+    const wrap = el("div");
+    wrap.style.marginBottom = "18px";
+
+    const title = el("div");
+    title.style.margin = "6px 0 6px";
+    const name = el("span", "mono");
+    name.style.fontSize = "13.5px";
+    name.style.fontWeight = "650";
+    name.textContent = t.name;
+    title.append(name, " ");
+    title.append(pill(t.partitionCount + " partitions"));
+    title.append(" ");
+    title.append(pill("RF " + t.replicationFactor));
+    title.append(" ");
+    title.append(pill("~" + t.totalRecords + " records"));
+    if (t.underReplicatedPartitions > 0) {
+      title.append(" ");
+      title.append(pill(t.underReplicatedPartitions + " under-replicated", "bad"));
+    }
+    for (const [k, v] of Object.entries(t.configs || {})) {
+      title.append(" ");
+      title.append(pill(k + "=" + v));
+    }
+    wrap.append(title);
+
+    const table = el("table");
+    table.innerHTML = "<thead><tr><th>partition</th><th>leader</th><th>replicas</th><th>ISR</th>"
+      + "<th>begin</th><th>end</th><th>records</th></tr></thead>";
+    const tb = el("tbody");
+    for (const p of t.partitions) {
+      const tr = el("tr");
+      tr.append(td(t.name + "-" + p.partition, true));
+      const leaderCell = el("td");
+      if (p.offline) {
+        leaderCell.append(pill("OFFLINE", "bad"));
+      } else {
+        leaderCell.append(pill("broker " + p.leaderId, "leader"));
+      }
+      tr.append(leaderCell);
+      tr.append(td(p.replicas.join(", "), true));
+      const isrCell = el("td");
+      const isrText = el("span", "mono", p.isr.join(", "));
+      isrCell.append(isrText);
+      if (p.underReplicated) {
+        isrCell.append(" ");
+        isrCell.append(pill("under-replicated", "warn"));
+      }
+      tr.append(isrCell);
+      tr.append(td(p.beginningOffset, true));
+      tr.append(td(p.endOffset, true));
+      tr.append(td(p.approximateRecords, true));
+      tb.append(tr);
+    }
+    table.append(tb);
+    wrap.append(table);
+    host.append(wrap);
+  }
+}
+
+function td(text, mono) {
+  const c = el("td", mono ? "mono" : null, String(text));
+  return c;
+}
+
+// ---------------------------------------------------------------- consumer groups
+
+function renderGroups(groups) {
+  const host = $("#groups");
+  host.innerHTML = "";
+  if (!groups || groups.length === 0) {
+    host.append(el("div", "hint", "no consumer groups yet"));
+    return;
+  }
+  const maxLag = Math.max(1, ...groups.flatMap(g => (g.lags || []).map(l => l.lag)));
+
+  for (const g of groups) {
+    const wrap = el("div");
+    wrap.style.marginBottom = "16px";
+
+    const title = el("div");
+    title.style.margin = "4px 0 6px";
+    const name = el("span", "mono");
+    name.style.fontWeight = "650";
+    name.textContent = g.groupId;
+    title.append(name, " ");
+    title.append(pill(g.state, g.state === "Stable" ? "good"
+      : (g.state === "Empty" || g.state === "Dead") ? "" : "warn"));
+    title.append(" ");
+    title.append(pill(g.memberCount + " members"));
+    title.append(" ");
+    title.append(pill("lag " + g.totalLag, g.totalLag > 0 ? "warn" : "good"));
+    if (g.partitionAssignor) {
+      title.append(" ");
+      title.append(pill(g.partitionAssignor));
+    }
+    wrap.append(title);
+
+    if (g.lags && g.lags.length) {
+      const table = el("table");
+      table.innerHTML = "<thead><tr><th>partition</th><th>committed</th><th>end</th><th>lag</th>"
+        + "<th></th></tr></thead>";
+      const tb = el("tbody");
+      for (const l of g.lags) {
+        const tr = el("tr");
+        tr.append(td(l.topic + "-" + l.partition, true));
+        tr.append(td(l.committedOffset < 0 ? "never" : l.committedOffset, true));
+        tr.append(td(l.endOffset, true));
+        tr.append(td(l.lag, true));
+        const barCell = el("td");
+        const bar = el("span", "lagbar");
+        bar.style.width = Math.max(2, Math.round(80 * l.lag / maxLag)) + "px";
+        if (l.lag === 0) bar.style.opacity = "0.2";
+        barCell.append(bar);
+        tr.append(barCell);
+        tb.append(tr);
+      }
+      table.append(tb);
+      wrap.append(table);
+    }
+
+    if (g.members && g.members.length) {
+      const m = el("div", "hint");
+      m.style.marginTop = "6px";
+      m.textContent = g.members
+        .map(x => x.clientId + " owns [" + (x.assignedPartitions.join(", ") || "nothing") + "]")
+        .join("   ·   ");
+      wrap.append(m);
+    }
+
+    host.append(wrap);
+  }
+}
+
+// ---------------------------------------------------------------- consumers control
+
+async function refreshConsumers() {
+  let rows;
+  try {
+    const res = await fetch("/api/consumers");
+    rows = await res.json();
+  } catch (e) { return; }
+
+  const host = $("#consumers");
+  host.innerHTML = "";
+  const table = el("table");
+  table.innerHTML = "<thead><tr><th>listener</th><th>group</th><th>threads</th><th>state</th>"
+    + "<th>assigned</th><th></th></tr></thead>";
+  const tb = el("tbody");
+  for (const r of rows) {
+    const tr = el("tr");
+    tr.append(td(r.id, true));
+    tr.append(td(r.groupId || "—", true));
+    tr.append(td(r.concurrency, true));
+    const st = el("td");
+    st.append(pill(r.running ? (r.paused ? "paused" : "running") : "stopped",
+      r.running ? (r.paused ? "warn" : "good") : ""));
+    tr.append(st);
+    tr.append(td((r.assignedPartitions || []).join(", ") || "—", true));
+    const act = el("td");
+    act.append(btn(r.running ? "stop" : "start",
+      "/api/consumers/" + r.id + (r.running ? "/stop" : "/start"),
+      r.running ? "danger" : "primary"));
+    if (r.running) {
+      act.append(" ");
+      act.append(btn(r.paused ? "resume" : "pause",
+        "/api/consumers/" + r.id + (r.paused ? "/resume" : "/pause")));
+    }
+    tr.append(act);
+    tb.append(tr);
+  }
+  table.append(tb);
+  host.append(table);
+}
+
+function btn(label, url, cls) {
+  const b = el("button", cls || null, label);
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const res = await fetch(url, { method: "POST" });
+      const body = await res.json();
+      showResult(body);
+    } finally {
+      b.disabled = false;
+      setTimeout(refresh, 400);
+    }
+  };
+  return b;
+}
+
+// ---------------------------------------------------------------- produce buttons
+
+const PRODUCE_BUTTONS = [
+  ["basics", null],
+  ["20 async orders", "/api/produce/async?count=20"],
+  ["1 sync order (acks=all)", "/api/produce/sync"],
+  ["200 fire-and-forget (acks=0)", "/api/produce/fire-and-forget?count=200"],
+  ["keys & partitions", null],
+  ["5 with key EU", "/api/produce/keyed?key=EU&count=5"],
+  ["5 with key US", "/api/produce/keyed?key=US&count=5"],
+  ["5 with NO key", "/api/produce/unkeyed?count=5"],
+  ["force partition 2", "/api/produce/to-partition?partition=2"],
+  ["custom partitioner (EU→p0)", "/api/produce/custom-partitioner"],
+  ["with headers", "/api/produce/with-headers"],
+  ["ordering & retention", null],
+  ["5 to 1-partition topic", "/api/produce/single-partition?count=5"],
+  ["1 to 60s-retention topic", "/api/produce/short-retention"],
+  ["compaction", null],
+  ["upsert profile u1", "/api/produce/profile?userId=u1&value=" + encodeURIComponent("v" + Date.now())],
+  ["tombstone u1", "/api/produce/profile/delete?userId=u1"],
+  ["transactions", null],
+  ["commit a transaction", "/api/produce/transactional?fail=false"],
+  ["abort a transaction", "/api/produce/transactional?fail=true"],
+  ["failures", null],
+  ["6 to the unreliable topic", "/api/produce/unreliable?count=6"],
+  ["make every record fail", "/api/consumers/unreliable/fail-every?always=true"],
+  ["fail every 2nd again", "/api/consumers/unreliable/fail-every?n=2"],
+  ["lag & seeking", null],
+  ["slow consumer: 1000ms", "/api/consumers/slow/delay?ms=1000"],
+  ["slow consumer: 0ms", "/api/consumers/slow/delay?ms=0"],
+  ["seek to beginning", "/api/consumers/seek/beginning"],
+  ["seek to end", "/api/consumers/seek/end"],
+  ["seek to 5 min ago", "/api/consumers/seek/timestamp?minutesAgo=5"],
+  ["streams (needs --demo.streams.enabled=true)", null],
+  ["feed the word-count topology", "/api/produce/streams-input"],
+];
+
+function renderProduceButtons() {
+  const host = $("#produce-actions");
+  for (const [label, url] of PRODUCE_BUTTONS) {
+    if (url === null) {
+      host.append(el("div", "label", label));
+      continue;
+    }
+    const b = el("button", null, label);
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const res = await fetch(url, { method: "POST" });
+        showResult(await res.json());
+      } catch (e) {
+        showResult({ error: String(e) });
+      } finally {
+        b.disabled = false;
+        setTimeout(refresh, 500);
+      }
+    };
+    host.append(b);
+  }
+}
+
+function showResult(body) {
+  $("#produce-result").textContent = JSON.stringify(body, null, 1)
+    .replace(/\n\s*/g, " ").slice(0, 1400);
+}
+
+// ---------------------------------------------------------------- live feed (SSE)
+
+function connectFeed() {
+  const source = new EventSource("/api/events/stream");
+  source.addEventListener("demo", (ev) => {
+    let e;
+    try { e = JSON.parse(ev.data); } catch (x) { return; }
+    appendFeed(e);
+  });
+  source.onerror = () => { /* EventSource retries on its own */ };
+}
+
+function appendFeed(e) {
+  const feed = $("#feed");
+  const row = el("div", "row");
+  const time = new Date(e.at).toLocaleTimeString();
+  row.append(el("span", "t", time));
+  row.append(el("span", "k " + e.kind, e.kind));
+  let msg = "";
+  if (e.topic) {
+    msg += e.topic + (e.partition !== null && e.partition !== undefined ? "-" + e.partition : "");
+    if (e.offset !== null && e.offset !== undefined) msg += "@" + e.offset;
+    msg += "  ";
+  }
+  if (e.key) msg += "key=" + e.key + "  ";
+  if (e.group) msg += "[" + e.group + "]  ";
+  msg += e.message || "";
+  row.append(el("span", "m", msg));
+  feed.prepend(row);
+  while (feed.childElementCount > 400) feed.lastElementChild.remove();
+}
+
+// ---------------------------------------------------------------- boot
+
+$("#refresh").onclick = refresh;
+$("#clear-feed").onclick = async () => {
+  await fetch("/api/events", { method: "DELETE" });
+  $("#feed").innerHTML = "";
+};
+
+renderProduceButtons();
+connectFeed();
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

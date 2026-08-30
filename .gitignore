@@ -1,0 +1,15 @@
+target/
+*.class
+*.log
+
+# Kafka Streams local state (RocksDB). Safe to delete — it is rebuilt from the changelog topics.
+/tmp/kafka-streams/
+state/
+
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# transfer artifact from the session that created this project — safe to delete
+.kafka-demo-bundle.tgz

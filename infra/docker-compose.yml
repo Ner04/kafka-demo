@@ -1,0 +1,171 @@
+# ---------------------------------------------------------------------------
+#  A REAL 3-BROKER KAFKA CLUSTER (KRaft mode — no ZooKeeper)
+# ---------------------------------------------------------------------------
+#  Why three brokers? Because almost every interesting Kafka concept only
+#  becomes visible with more than one:
+#
+#    * replication factor 3  -> each partition has 1 leader + 2 followers
+#    * ISR (in-sync replicas) -> you can watch it shrink when a broker dies
+#    * leader election        -> kill broker 2, watch partitions it led move
+#    * min.insync.replicas=2  -> producers with acks=all fail when too few
+#                                replicas are alive (a *good* failure)
+#
+#  KRaft: since Kafka 3.3 the cluster stores its own metadata in an internal
+#  Raft quorum instead of ZooKeeper. Each container below runs BOTH roles
+#  (process.roles=broker,controller) which is fine for learning.
+#
+#  ---- LISTENERS: bind vs advertise -------------------------------------
+#  This is the #1 thing people get wrong with Kafka in Docker, so it is worth
+#  being precise about. There are two different lists:
+#
+#    KAFKA_LISTENERS            what the broker BINDS to (a local socket)
+#    KAFKA_ADVERTISED_LISTENERS what the broker TELLS CLIENTS to connect to
+#
+#  We bind everything to 0.0.0.0 — every interface, including loopback — and
+#  advertise two different names for the same broker:
+#
+#    PLAINTEXT      -> broker1:19092   resolvable INSIDE the docker network
+#                                      (broker-to-broker replication, kafka-ui)
+#    PLAINTEXT_HOST -> localhost:9092  resolvable FROM YOUR MAC
+#                                      (the Spring app)
+#
+#  Bind to a hostname instead of 0.0.0.0 and the socket only exists on the
+#  container's own IP — so `localhost:19092` inside the container refuses the
+#  connection, and anything probing loopback (like a healthcheck) fails while
+#  the broker itself is perfectly healthy.
+#
+#  ---- ...except the CONTROLLER listener, which must NOT be 0.0.0.0 ------
+#  The controller listener is deliberately absent from advertised.listeners —
+#  in KRaft, other controllers find it through controller.quorum.voters, and
+#  Kafka derives its advertised address directly from `listeners`. So binding
+#  it to 0.0.0.0 means advertising 0.0.0.0, and the broker refuses to start:
+#
+#     java.lang.IllegalArgumentException: requirement failed:
+#     advertised.listeners cannot use the nonroutable meta-address 0.0.0.0
+#
+#  ...which is confusing, because you never wrote 0.0.0.0 in
+#  advertised.listeners. Hence CONTROLLER://brokerN:9093 below, matching
+#  exactly what KAFKA_CONTROLLER_QUORUM_VOTERS says this node's address is.
+#
+#  Start:  docker compose -f infra/docker-compose.yml up -d
+#  Stop:   docker compose -f infra/docker-compose.yml stop     (keeps data)
+#  Reset:  docker compose -f infra/docker-compose.yml down      (wipes data)
+# ---------------------------------------------------------------------------
+
+name: kafka-demo
+
+x-broker-common: &broker-common
+  image: apache/kafka:3.9.0
+  networks: [kafka-net]
+  # $$(hostname) becomes $(hostname) inside the container — so each broker
+  # probes itself by the name it actually advertises internally, which works
+  # regardless of which interface it bound to.
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server $$(hostname):19092 >/dev/null 2>&1"]
+    interval: 15s
+    timeout: 20s
+    retries: 15
+    start_period: 40s
+
+x-broker-env: &broker-env
+  # All three nodes must agree on this id. It is NOT a free-text label: Kafka
+  # parses it as a 22-character base64 UUID, so don't "make it friendlier".
+  CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+  KAFKA_PROCESS_ROLES: "broker,controller"
+  # The Raft quorum: every controller must be listed here, on every node.
+  KAFKA_CONTROLLER_QUORUM_VOTERS: "1@broker1:9093,2@broker2:9093,3@broker3:9093"
+  KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+  KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+  # Internal topics replicated across all three brokers, so the cluster
+  # survives one broker dying. With RF=1 a broker restart loses your offsets.
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
+  # Don't wait 3s for more consumers to join a group — makes rebalance labs snappy.
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+  # Off, so you notice when you typo a topic name instead of silently creating it.
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_NUM_PARTITIONS: "3"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: "3"
+  KAFKA_MIN_INSYNC_REPLICAS: "2"
+  # Roll segments every 10 min / 10 MB so retention + compaction labs actually
+  # do something within a coffee break instead of a week.
+  KAFKA_LOG_SEGMENT_BYTES: "10485760"
+  KAFKA_LOG_ROLL_MS: "600000"
+  KAFKA_LOG_CLEANER_ENABLE: "true"
+  # Stated explicitly (it is also the image default) so the docs can point you
+  # at a path you can actually `docker exec ls` into.
+  KAFKA_LOG_DIRS: "/tmp/kraft-combined-logs"
+
+services:
+
+  broker1:
+    <<: *broker-common
+    container_name: kafka-broker1
+    hostname: broker1
+    ports:
+      - "9092:9092"   # <- your Mac talks to this one
+    environment:
+      <<: *broker-env
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:19092,CONTROLLER://broker1:9093,PLAINTEXT_HOST://0.0.0.0:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://broker1:19092,PLAINTEXT_HOST://localhost:9092"
+
+  broker2:
+    <<: *broker-common
+    container_name: kafka-broker2
+    hostname: broker2
+    ports:
+      - "9094:9094"
+    environment:
+      <<: *broker-env
+      KAFKA_NODE_ID: "2"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:19092,CONTROLLER://broker2:9093,PLAINTEXT_HOST://0.0.0.0:9094"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://broker2:19092,PLAINTEXT_HOST://localhost:9094"
+
+  broker3:
+    <<: *broker-common
+    container_name: kafka-broker3
+    hostname: broker3
+    ports:
+      - "9096:9096"
+    environment:
+      <<: *broker-env
+      KAFKA_NODE_ID: "3"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:19092,CONTROLLER://broker3:9093,PLAINTEXT_HOST://0.0.0.0:9096"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://broker3:19092,PLAINTEXT_HOST://localhost:9096"
+
+  # A web UI for browsing topics, partitions, messages and consumer groups.
+  # Handy as a second opinion next to this project's own dashboard.
+  # http://localhost:8081
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      broker1: { condition: service_healthy }
+      broker2: { condition: service_healthy }
+      broker3: { condition: service_healthy }
+    ports:
+      - "8081:8080"
+    networks: [kafka-net]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: "kafka-demo (3 brokers, KRaft)"
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "broker1:19092,broker2:19092,broker3:19092"
+      DYNAMIC_CONFIG_ENABLED: "true"
+
+networks:
+  kafka-net:
+    driver: bridge
+
+# No named volumes on purpose.
+#
+# The apache/kafka image runs as a non-root user and keeps its log dirs at the
+# image's own default path. Mounting a fresh named volume over a path the image
+# doesn't own gives you a root-owned empty directory the broker cannot write to
+# — a confusing crash loop for no benefit here.
+#
+# Data therefore lives in each container's writable layer. `docker stop` /
+# `docker start` (which is what the chaos labs use) preserves it perfectly;
+# `docker compose down` removes the containers and starts you clean, which is
+# exactly what you want from a reset.
